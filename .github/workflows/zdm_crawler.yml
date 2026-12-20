@@ -1,112 +1,40 @@
-name: zdm_crawler
+name: ddr5-ssd-deals
 
 on:
   schedule:
-    # 每3小时一次（WxPusher 微信通道 24 小时最多 10 条，别调太密）
+    # 每3小时一次；每次最多发1条消息，微信通道 10 条/24h 的上限不会被撑爆
     - cron: "10 */3 * * *"
   workflow_dispatch:
-    inputs:
-      should_commit:
-        description: '立即生成提交记录'
-        type: boolean
-        default: False
 
-# 允许用仓库自带的 GITHUB_TOKEN 回写 database.db，不需要额外申请 PAT
 permissions:
   contents: write
 
 concurrency:
-  group: zdm-crawler
+  group: ddr5-ssd-deals
   cancel-in-progress: false
 
 jobs:
-  build:
+  monitor:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
-    - uses: actions/checkout@v4
-    - name: Set up JDK
-      uses: actions/setup-java@v4
-      with:
-        java-version: '11'
-        distribution: 'temurin'
-        cache: maven
-    - name: Setup Chrome
-      uses: browser-actions/setup-chrome@v2
-      with:
-        chrome-version: 145
-        install-chromedriver: true
-    - name: Update PATH
-      run: |
-        sudo ln -sf /opt/hostedtoolcache/setup-chrome/chromium/stable/x64/chrome /usr/bin/google-chrome
-    - name: database cache restore
-      uses: actions/cache@v4
-      with:
-        path: database_old.db
-        key: ${{ runner.os }}-database_old-${{ github.run_number }}
-        restore-keys: ${{ runner.os }}-database_old-
-    - name: database cache copy
-      id: db_copy
-      run: |
-        if [ -f database.db ]; then
-          LAST_COUNT=$(sqlite3 database.db "SELECT COUNT(*) FROM ZDM;")
-        else
-          LAST_COUNT=0
-        fi
-        echo "last_count=$LAST_COUNT" >> $GITHUB_OUTPUT
-        if [ -f database_old.db ]; then
-          cp database_old.db database.db
-        fi
-    # 只关注 DDR5 内存条和 PCIe 固态硬盘：改关注品类就改下面这份关键词
-    - name: write keywords
-      run: |
-        cat > white_words.txt <<'EOF'
-        DDR5
-        固态
-        SSD
-        NVMe
-        PCIe
-        M.2
-        EOF
-    - name: Build with Maven
-      run: |
-        mvn package
-        cp ./target/zdm-0.0.1.jar ./zdm.jar
-    - name: main logic
-      env:
-        # 每种榜单最多翻多少页，翻得多覆盖时间长，漏报少
-        maxPageSize: 20
-        # 点值/评论阈值：-1 表示不卡门槛，刚爆料、还没人点赞的也立刻推
-        minVoted: -1
-        minComments: -1
-        # 只要匹配到 1 条就立即发送
-        MIN_PUSH_SIZE: 1
-        emailHost: smtp.qq.com
-        emailPort: 465
-        emailAccount: ${{secrets.emailAccount}}
-        emailPassword: ${{secrets.emailPassword}}
-        spt: ${{secrets.spt}}
-        # 排查时改为 true，日志会打印命中的标题
-        detail: false
-      run: java -jar zdm.jar
-    - name: check database changes
-      id: commit_check
-      env:
-        COMMIT_THRESHOLD: 50
-      run: |
-        LAST_COUNT=${{ steps.db_copy.outputs.last_count }}
-        CURRENT_COUNT=$(sqlite3 database.db "SELECT COUNT(*) FROM ZDM;")
-        NEW_ROWS=$((CURRENT_COUNT - LAST_COUNT))
-        echo "Last count: $LAST_COUNT , Current count: $CURRENT_COUNT , New rows: $NEW_ROWS"
-        if [ $NEW_ROWS -ge $COMMIT_THRESHOLD ]; then
-          echo "should_commit=true" >> $GITHUB_OUTPUT
-        fi
-        cp database.db database_old.db
-    - name: commit database
-      if: steps.commit_check.outputs.should_commit == 'true' || inputs.should_commit == 'true'
-      run: |
-        git config user.name "github-actions[bot]"
-        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-        git add database.db
-        git commit -m "update database"
-        git push
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # monitor.py 只用标准库，不需要装依赖
+      - name: run monitor
+        env:
+          SPT: ${{ secrets.spt }}
+        run: python monitor.py
+      # 把已推送过的商品 id 存回仓库，下次运行据此去重
+      - name: commit state
+        if: always()
+        run: |
+          if [ -n "$(git status --porcelain state.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add state.json
+            git commit -m "update state"
+            git push
+          fi
