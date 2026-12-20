@@ -3,7 +3,7 @@ name: ddr5-ssd-deals
 on:
   schedule:
     # 每3小时一次；每次最多发1条消息，微信通道 10 条/24h 的上限不会被撑爆
-    - cron: "10 */3 * * *"
+    - cron: "10 */2 * * *"
   workflow_dispatch:
 
 permissions:
